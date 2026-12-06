@@ -18,62 +18,64 @@ Nuke-inspired UI (PySide6 + ModernGL), offscreen batch rendering that matches th
 Contact: [WhatsApp](https://wa.me/33649111806)
 
 Quick start: `./octacomp demo/reglages_demo.json` (creates `.venv` on first run; needs `uv` and `ffmpeg`).
-The rest of this README (French) documents the original brief and the pipeline details.
+## Original brief
 
-## Brief d'origine
+Goal: a local, real-time GPU compositing app that integrates Octane EXR render passes over Fujifilm F-Log2 video
+footage in a strict ACES colour pipeline.
 
-Objectif : Créer une application locale de compositing temps réel sur GPU pour intégrer des passes de rendu EXR Octane sur des rushs vidéo Fujifilm F-Log2 dans un pipeline couleur ACES strict.
+Scope:
+1. OCIO v2 colour pipeline: ingest and convert to ACEScg (F-Log2 plates → ACEScg, Octane passes → ACEScg), final ACES
+   Output Transform (to sRGB / Rec.709) on the viewport and on export.
+2. Media loading: multi-channel EXR passes (Beauty, Diffuse, Specular/Reflection, Shadow…), Cryptomatte decoding,
+   F-Log2 plate.
+3. GPU compositing engine: real-time shaders to rebuild the beauty and finely dose shadows and reflections isolated by
+   Cryptomatte mattes over the background plate.
+4. UI: local PySide6 app with a smooth 60 fps viewport, interactive sliders (reflection balance, shadow density, gain,
+   matte) and A/B inspection.
+5. Persistence: settings saved to and reloaded from JSON.
+6. Batch render: a CLI that renders the full 900-frame sequence offscreen with the JSON settings (16-bit half EXR,
+   ProRes or TIFF).
 
-Périmètre & Fonctionnalités :
-1. Pipeline couleur OCIO v2 : Ingestion et conversion en ACEScg (rushs F-Log2 -> ACEScg, passes Octane -> ACEScg), application finale de l'Output Transform ACES (vers sRGB/Rec.709) sur le viewport et l'export.
-2. Chargement des médias : Lecture des passes multi-canaux EXR (Beauty, Diffuse, Specular/Reflection, Shadow, etc.) et décodage des masques Cryptomatte ; chargement du rush F-Log2.
-3. Moteur de compositing GPU : Shaders temps réel (OpenGL / ModernGL ou WGPU) pour recomposition de la beauty, dosage fin des ombres et reflets isolés par masque Cryptomatte sur la vidéo de fond.
-4. Interface utilisateur : UI locale (PySide6 / PyQt) avec prévisualisation viewport fluide (60 fps), sliders interactifs de réglages (balance reflets, densité d'ombres, gain, masque) et inspection A/B.
-5. Persistance : Sauvegarde et rechargement des réglages dans un fichier JSON.
-6. Rendu batch : Commande CLI batch pour rendre offscreen la séquence complète de 900 frames avec application des réglages JSON (export EXR 16-bit half ou ProRes/TIFF).
+Definition of done: the app loads a multi-pass Octane EXR and an F-Log2 frame without error; the live view applies the
+ACES Output Transform and reacts instantly to the reflection/shadow sliders with Cryptomatte masking; settings
+round-trip through JSON; the batch renders 900 frames offscreen, matching the preview.
 
-Stack recommandée : Python 3.11+, PySide6, PyOpenColorIO (OCIO), OpenImageIO / OpenEXR, ModernGL (ou Taichi / WGPU).
+## Usage
 
-Definition of Done :
-- L'application se lance localement et charge sans erreur un EXR multi-passes Octane et une frame F-Log2.
-- La vue temps réel applique l'Output Transform ACES et réagit instantanément aux sliders de reflets/ombres avec masquage Cryptomatte.
-- Les paramètres s'exportent et se réimportent fidèlement via JSON.
-- La commande batch traite les 900 frames en rendu offscreen conforme à la prévisualisation.
+Requirements: macOS/Linux, ffmpeg on the PATH, `uv`. The first run creates `.venv`.
 
-
-## Utilisation
-
-Prérequis : macOS/Linux, ffmpeg dans le PATH, `uv`. Le premier lancement crée `.venv`.
-
-    ./octacomp                                   # interface
-    ./octacomp demo/reglages_demo.json           # interface + réglages
-    ./octacomp batch demo/reglages_demo.json -o rendu/ -f exr      # EXR half ACEScg
+    ./octacomp                                   # UI
+    ./octacomp demo/reglages_demo.json           # UI + settings
+    ./octacomp batch demo/reglages_demo.json -o rendu/ -f exr      # half-float EXR, ACEScg
     ./octacomp batch demo/reglages_demo.json -o rendu/comp.mov -f prores
-    ./octacomp batch reglages.json -o rendu/ -f tiff               # TIFF 16 bits affiché
+    ./octacomp batch reglages.json -o rendu/ -f tiff               # 16-bit display-referred TIFF
 
-Jeu de test (900 frames, rush ProRes F-Log2 + EXR Octane avec Cryptomatte) :
+Test set (900 frames, F-Log2 ProRes plate + Octane EXR with Cryptomatte):
 
     .venv/bin/python scripts/make_demo.py --frames 900 --size 960x540 --out demo
     .venv/bin/python scripts/conformite.py demo/reglages_demo.json demo/rendu_exr 450
 
-### Pipeline couleur
-- Config OCIO intégrée `studio-config` (ACES 2.0) + **F-Log2 F-Gamut** ajouté (courbe Fujifilm, primaires Rec.2020).
-- Rush : valeurs code → ACEScg dans le shader (GLSL généré par OCIO). Passes Octane : espace réglable (ACEScg par défaut).
-- Compositing en ACEScg linéaire ; Output Transform OCIO (display/view, ACES 2.0 SDR par défaut) au viewer et en sortie TIFF/ProRes.
-- Le batch utilise exactement le même moteur GPU (contexte offscreen) que le viewer.
+### Colour pipeline
+- Built-in OCIO `studio-config` (ACES 2.0) plus **F-Log2 F-Gamut** (Fujifilm curve, Rec.2020 primaries).
+- Plate: code values → ACEScg in the shader (GLSL generated by OCIO). Octane passes: configurable space (ACEScg by default).
+- Compositing in linear ACEScg; OCIO Output Transform (display/view, ACES 2.0 SDR by default) in the viewer and for TIFF/ProRes output.
+- The batch renderer uses exactly the same GPU engine (offscreen context) as the viewer.
 
-### Interface (inspirée Nuke)
-Viewer (canaux, A/B, wipe, différence, f/stop, γ, display/view, lecture pixel ACEScg + objet Cryptomatte sous le curseur),
-timeline (J/K/L, ←/→, Espace), Node Graph (clic = panneau), Properties : Read1 rush, Read2 EXR, Cryptomatte1,
-Recompose1 (gain, diffuse, balance/teinte reflets + matte), ShadowCatcher1 (densité, couleur + matte), Merge1 (matte CG), OCIODisplay1.
-Pipette Cryptomatte : bouton « Pipette » puis clic dans le viewer (Maj+clic retire). Raccourcis : F cadrer, H 1:1, W wipe, D diff, 1/2 A/B, ⌘S, F7 rendu.
+### UI (Nuke-inspired)
+Viewer (channels, A/B, wipe, difference, f-stop, gamma, display/view, ACEScg pixel readout and Cryptomatte object under
+the cursor), timeline (J/K/L, ←/→, Space), node graph (click = properties panel). Nodes: Read1 plate, Read2 EXR,
+Cryptomatte1, Recompose1 (gain, diffuse, reflection balance/tint + matte), ShadowCatcher1 (density, colour + matte),
+Merge1 (CG matte), OCIODisplay1. Cryptomatte picker: "Pipette" button then click in the viewer (Shift+click removes).
+Shortcuts: F frame, H 1:1, W wipe, D difference, 1/2 A/B, ⌘S, F7 render.
 
-### Passes reconnues
-Beauty = canaux sans préfixe (ou couche beauty/rgba), `Diffuse`, `Reflection`/`Specular`, `Shadow`, Cryptomatte selon la spec (métadonnées `cryptomatte/<id>/…`).
-Modèle : `cg = beauty + (k_diff−1)·diffuse + (k_refl·teinte−1)·reflection·matte`, ombre `bg·mix(1, couleur, shadow·densité·matte)`, puis over.
+### Recognised passes
+Beauty = unprefixed channels (or a beauty/rgba layer), `Diffuse`, `Reflection`/`Specular`, `Shadow`, Cryptomatte per
+the spec (`cryptomatte/<id>/…` metadata).
+Model: `cg = beauty + (k_diff−1)·diffuse + (k_refl·tint−1)·reflection·matte`, shadow
+`bg·mix(1, colour, shadow·density·matte)`, then over.
 
-### Démo web (docs/)
-Page statique (GitHub Pages) : `scripts/export_web.py` assemble les passes de démo en une vidéo mosaïque 3×3 et exporte
-les shaders GLSL ES 3.0 générés par OCIO (`docs/ocio.js`). Le compositing tourne dans un shader WebGL2.
+### Web demo (docs/)
+Static page (GitHub Pages): `scripts/export_web.py` packs the demo passes into a 3×3 mosaic video and exports the
+GLSL ES 3.0 shaders generated by OCIO (`docs/ocio.js`). Compositing runs in a WebGL2 shader.
 
     .venv/bin/python scripts/export_web.py demo/reglages_demo.json --frames 360
